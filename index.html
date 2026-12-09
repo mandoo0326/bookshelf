@@ -40,16 +40,24 @@ input[type=file]{display:none}
 #list button{display:block;width:100%;text-align:left;font-size:20px;padding:16px;margin-bottom:10px;overflow-wrap:anywhere}
 #list button.on{outline:5px solid var(--on)}
 #list .art{display:block;width:100%;height:42vh;object-fit:contain;font-size:120px;text-align:center;line-height:42vh;margin-top:12px}
+#stats{position:fixed;inset:0;z-index:5;background:var(--bg);overflow:auto;padding:calc(16px + env(safe-area-inset-top,0px)) 16px 40px;display:none}
+#stats h2{font-weight:400;margin:14px 0}
+.sumrow{font-size:22px;margin:6px 0}
+.rowS{display:grid;grid-template-columns:minmax(96px,34%) 1fr 90px;gap:8px;align-items:center;margin:10px 0}
+.bar{height:22px;border-radius:8px;background:var(--on)}
+.tabs{margin:14px 0;display:flex;gap:8px}
 </style>
 </head>
 <body>
 <header><h1>내 영어 책장</h1><button id="mode">부모 설정</button></header>
 <div id="tools">
   <label class="btn">＋ 책 한 권 추가<input id="add" type="file" accept="audio/*,.mp3,image/*" multiple></label>
+  <button id="statsBtn">📊 듣기 기록</button>
 </div>
 <p id="msg"></p>
 <main id="shelf"></main>
 <div id="list"></div>
+<div id="stats"></div>
 <div id="bar">
   <div id="now"></div>
   <input id="seek" type="range" min="0" max="100" value="0" aria-label="재생 위치">
@@ -63,7 +71,7 @@ const tracks=b=>b.tracks||[{name:b.title,audio:b.audio}];
 const base=n=>n.replace(/\.[^.]+$/,'').trim();
 const say=t=>$('msg').textContent=t;
 
-function open(){return new Promise((ok,no)=>{const r=indexedDB.open('bookshelf',1);r.onupgradeneeded=()=>r.result.createObjectStore('books',{keyPath:'id'});r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)})}
+function open(){return new Promise((ok,no)=>{const r=indexedDB.open('bookshelf',2);r.onupgradeneeded=()=>{const d=r.result;if(!d.objectStoreNames.contains('books'))d.createObjectStore('books',{keyPath:'id'});if(!d.objectStoreNames.contains('stats'))d.createObjectStore('stats',{keyPath:'day'})};r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)})}
 let queue=Promise.resolve(),pending=0;
 function write(job){
   if(!db){say('저장이 안 되는 상태예요. 화면을 닫으면 사라져요.');return}
@@ -203,6 +211,68 @@ function toggleEdit(){const on=document.body.classList.toggle('edit');$('mode').
 hold($('mode'),toggleEdit);
 $('mode').textContent='부모 설정 (길게)';
 
+let stats={},dirty=new Set(),since=0,sinceBook=null,names={};
+const dayKey=(d=new Date())=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+const fmt=s=>{if(s<60)return s>0?'1분 미만':'0분';const m=Math.round(s/60);return m<60?m+'분':Math.floor(m/60)+'시간 '+(m%60)+'분'};
+const isDay=k=>/^\d{4}-\d\d-\d\d$/.test(k);
+const bname=id=>{const b=books.find(x=>x.id===id);return b?b.title:null};
+function addSec(sec,bid){
+  if(sec<=0||sec>43200)return;
+  const ks=[dayKey()];
+  if(bid)ks.push('bk|'+bid,'bm|'+dayKey().slice(0,7)+'|'+bid);
+  ks.forEach(k=>{stats[k]=(stats[k]||0)+sec;dirty.add(k);if(bid&&k[0]==='b')names[k]=bname(bid)||names[k]});
+}
+function checkpoint(){if(since){const n=Date.now();addSec((n-since)/1000,sinceBook);since=n}}
+function flush(){
+  if(!db||!dirty.size)return;
+  const keys=[...dirty];dirty.clear();
+  try{const s=db.transaction('stats','readwrite').objectStore('stats');keys.forEach(k=>s.put({day:k,sec:stats[k],name:names[k]}))}catch(e){keys.forEach(k=>dirty.add(k))}
+}
+function stopCount(){if(since){addSec((Date.now()-since)/1000,sinceBook);since=0}flush()}
+audio.addEventListener('playing',()=>{if(!since){since=Date.now();sinceBook=cur}});
+['pause','ended','emptied'].forEach(ev=>audio.addEventListener(ev,stopCount));
+setInterval(()=>{checkpoint();flush()},10000);
+addEventListener('pagehide',stopCount);
+document.addEventListener('visibilitychange',()=>{if(document.hidden){checkpoint();flush()}});
+
+function showStats(mode){
+  checkpoint();flush();
+  const box=$('stats');box.style.display='block';
+  const today=stats[dayKey()]||0,ym=dayKey().slice(0,7);
+  let month=0,total=0;
+  for(const [k,v] of Object.entries(stats)){if(!isDay(k))continue;total+=v;if(k.startsWith(ym))month+=v}
+  const close=el('button','','⬅ 닫기');close.onclick=()=>{box.style.display='none'};
+  const sum=el('div','');
+  [['오늘',today],['이번 달',month],['지금까지',total]].forEach(([n,v])=>sum.append(el('p','sumrow',n+'  '+fmt(v))));
+  const tabs=el('div','tabs');
+  [['day','일별'],['month','월별'],['book','책별']].forEach(([m,t])=>{const b=el('button','',(mode===m?'● ':'')+t);b.onclick=()=>showStats(m);tabs.append(b)});
+  const rows=[];
+  if(mode==='day'){
+    for(let i=0;i<14;i++){const d=new Date();d.setDate(d.getDate()-i);rows.push([(d.getMonth()+1)+'/'+d.getDate()+' ('+'일월화수목금토'[d.getDay()]+')',stats[dayKey(d)]||0])}
+  }else if(mode==='book'){
+    const tot={},mon={},nm={};
+    for(const [k,v] of Object.entries(stats)){
+      if(k.startsWith('bk|')){const id=k.slice(3);tot[id]=v;nm[id]=bname(id)||names[k]||'삭제된 책'}
+      else if(k.startsWith('bm|')&&k.slice(3,10)===ym){mon[k.slice(11)]=v}
+    }
+    Object.keys(tot).sort((a,b)=>tot[b]-tot[a]).forEach(id=>rows.push([nm[id]+' · 이번 달 '+(mon[id]?fmt(mon[id]):'0분'),tot[id]]));
+  }else{
+    const m={};for(const [k,v] of Object.entries(stats)){if(!isDay(k))continue;const y=k.slice(0,7);m[y]=(m[y]||0)+v}
+    Object.keys(m).sort().reverse().slice(0,12).forEach(y=>rows.push([y.replace('-','년 ')+'월',m[y]]));
+  }
+  const max=Math.max(1,...rows.map(r=>r[1]));
+  const list=el('div','');
+  if(!rows.length)list.textContent='아직 기록이 없어요.';
+  rows.forEach(([n,v])=>{
+    const r=el('div','rowS'),w=el('div',''),b=el('div','bar');
+    b.style.width=(v?Math.max(2,v/max*100):0)+'%';w.append(b);
+    r.append(el('span','',n),w,el('span','',v?fmt(v):'-'));list.append(r);
+  });
+  box.replaceChildren(close,el('h2','','듣기 기록'),sum,tabs,list);
+  box.scrollTop=0;
+}
+$('statsBtn').onclick=()=>showStats('day');
+
 $('add').onchange=e=>{
   const files=[...e.target.files];
   const isImg=f=>f.type.startsWith('image/');
@@ -218,6 +288,8 @@ $('add').onchange=e=>{
 (async()=>{
   try{
     db=await open();
+    const loaded=await new Promise(ok=>{try{const r=db.transaction('stats').objectStore('stats').getAll();r.onsuccess=()=>ok(r.result);r.onerror=()=>ok([])}catch(e){ok([])}});
+    loaded.forEach(x=>{stats[x.day]=x.sec+(stats[x.day]||0);if(x.name)names[x.day]=x.name});
     books=await new Promise((ok,no)=>{const r=db.transaction('books').objectStore('books').getAll();r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
     books.forEach(b=>{b.img=unpack(b.img);b.tracks=tracks(b).map(t=>({name:t.name,audio:unpack(t.audio)}));delete b.audio});
     books.sort((a,b)=>(a.order??parseFloat(a.id))-(b.order??parseFloat(b.id)));

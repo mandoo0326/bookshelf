@@ -49,16 +49,39 @@ input[type=file]{display:none}
 #modes{margin-top:8px}
 #modes button{font-size:15px;padding:10px 4px}
 #modes button.sel{background:var(--on);color:#fff}
+#tabs{display:flex;gap:8px;margin-top:12px}
+#tabs button{flex:1;font-size:18px}
+#tabs button.sel{background:var(--on);color:#fff}
+#plView{display:none}
+body.tab-lists #plView{display:block}
+body.tab-lists #shelf,body.tab-lists #tools{display:none!important}
+.pe{display:none!important}
+.edit .pe{display:inline-block!important}
+.edit .pe.prow{display:flex!important}
+#plView h2{font-weight:400;margin:14px 0}
+#plView p{line-height:1.5}
+#plView .big{display:block;width:100%;text-align:left;font-size:20px;padding:16px;margin-bottom:10px;overflow-wrap:anywhere}
+#plView .big.on{outline:5px solid var(--on)}
+.prow{gap:6px;flex-wrap:wrap;margin:0 0 12px}
+.prow button{font-size:14px;padding:8px 10px}
+.item{display:flex;gap:6px;align-items:stretch;margin-bottom:10px}
+.item .big{flex:1;width:auto;margin:0!important}
+.item .pe{align-self:center;padding:10px}
+.pick-book{margin:16px 0 6px;font-size:18px;opacity:.8}
+.pickrow{display:flex;gap:10px;align-items:center;padding:10px;background:var(--card);border-radius:12px;margin-bottom:6px;font-size:18px}
+.pickrow input{width:22px;height:22px;flex:none}
 </style>
 </head>
 <body>
 <header><h1>내 영어 책장</h1><button id="mode">부모 설정</button></header>
+<nav id="tabs"><button id="tabShelf" class="sel">📚 책장</button><button id="tabLists">🎵 플레이리스트</button></nav>
 <div id="tools">
   <label class="btn">＋ 책 한 권 추가<input id="add" type="file" accept="audio/*,.mp3,image/*" multiple></label>
   <button id="statsBtn">📊 듣기 기록</button>
 </div>
 <p id="msg"></p>
 <main id="shelf"></main>
+<div id="plView"></div>
 <div id="list"></div>
 <div id="stats"></div>
 <div id="bar">
@@ -75,7 +98,7 @@ const tracks=b=>b.tracks||[{name:b.title,audio:b.audio}];
 const base=n=>n.replace(/\.[^.]+$/,'').trim();
 const say=t=>$('msg').textContent=t;
 
-function open(){return new Promise((ok,no)=>{const r=indexedDB.open('bookshelf',2);r.onupgradeneeded=()=>{const d=r.result;if(!d.objectStoreNames.contains('books'))d.createObjectStore('books',{keyPath:'id'});if(!d.objectStoreNames.contains('stats'))d.createObjectStore('stats',{keyPath:'day'})};r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)})}
+function open(){return new Promise((ok,no)=>{const r=indexedDB.open('bookshelf',3);r.onupgradeneeded=()=>{const d=r.result;if(!d.objectStoreNames.contains('books'))d.createObjectStore('books',{keyPath:'id'});if(!d.objectStoreNames.contains('stats'))d.createObjectStore('stats',{keyPath:'day'});if(!d.objectStoreNames.contains('lists'))d.createObjectStore('lists',{keyPath:'id'})};r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error);r.onblocked=()=>say('다른 창에서 앱이 열려 있어요. 모두 닫고 다시 열어주세요.')})}
 let queue=Promise.resolve(),pending=0;
 function write(job){
   if(!db){say('저장이 안 되는 상태예요. 화면을 닫으면 사라져요.');return}
@@ -130,7 +153,7 @@ function render(){
       const list=tracks(b).concat([...m.files].map(f=>({name:base(f.name),audio:f})));
       list.sort((x,y)=>x.name.localeCompare(y.name,'ko',{numeric:true}));
       b.tracks=list;delete b.audio;
-      if(now){curT=list.findIndex(t=>t.audio===now.audio);if(curT<0)curT=list.findIndex(t=>t.name===now.name);played=new Set([curT])}
+      if(now){curT=list.findIndex(t=>t.audio===now.audio);if(curT<0)curT=list.findIndex(t=>t.name===now.name);played=new Set([b.id+'|'+curT])}
       say(m.files.length+'곡을 추가했어요.');save(b);render();
     };
     more.append(m);
@@ -182,7 +205,8 @@ function showList(){
   box.style.display='block';box.scrollTop=y;
 }
 
-function play(b,i){
+function play(b,i,c){
+  ctx=c||null;
   if(cur===b.id&&curT===i){audio.paused?start():audio.pause();return}
   played=new Set();go(b,i);
 }
@@ -194,14 +218,14 @@ function go(b,i){
 }
 function start(){audio.play().catch(()=>say('이 파일은 재생할 수 없어요. MP3 파일인지 확인해 주세요.'))}
 
-audio.onplay=audio.onpause=()=>{$('pp').textContent=audio.paused?'▶ 듣기':'⏸ 멈춤';render();showList()};
+audio.onplay=audio.onpause=()=>{$('pp').textContent=audio.paused?'▶ 듣기':'⏸ 멈춤';render();showList();if(tab==='lists'&&(pl.screen==='index'||pl.screen==='list'))renderPl()};
 audio.ontimeupdate=()=>{$('seek').value=audio.duration?audio.currentTime/audio.duration*100:0};
 $('seek').oninput=e=>{if(audio.duration)audio.currentTime=e.target.value/100*audio.duration};
 $('pp').onclick=()=>audio.paused?start():audio.pause();
 let mode=0,played=new Set();
 try{const v=localStorage.getItem('mode');if(v!==null)mode=Math.min(2,Math.max(0,+v||0))}catch(e){}
 function setMode(m){
-  mode=m;audio.loop=m===1;played=new Set(curT>=0?[curT]:[]);
+  mode=m;audio.loop=m===1;played=new Set(curT>=0&&cur?[cur+'|'+curT]:[]);
   try{localStorage.setItem('mode',m)}catch(e){}
   document.querySelectorAll('#modes button').forEach((b,i)=>b.classList.toggle('sel',i===m));
 }
@@ -209,13 +233,21 @@ document.querySelectorAll('#modes button').forEach((b,i)=>b.onclick=()=>setMode(
 setMode(mode);
 audio.onended=()=>{
   if(mode===1)return;
-  const b=books.find(x=>x.id===cur);if(!b)return;
-  const n=tracks(b).length;if(!n)return;
-  if(mode===0){go(b,(curT+1)%n);return}
-  played.add(curT);
-  let left=[...Array(n).keys()].filter(i=>!played.has(i));
-  if(!left.length){played=new Set([curT]);left=[...Array(n).keys()].filter(i=>n===1||i!==curT)}
-  go(b,left[Math.floor(Math.random()*left.length)]);
+  let items;
+  if(ctx)items=plItems(ctx.id);
+  else{const b=books.find(x=>x.id===cur);if(!b)return;items=tracks(b).map((t,i)=>({b,i}))}
+  const n=items.length;if(!n)return;
+  const p=items.findIndex(x=>x.b.id===cur&&x.i===curT);
+  let nx;
+  if(mode===0)nx=(p+1)%n;
+  else{
+    played.add(cur+'|'+curT);
+    const idx=items.map((x,k)=>k);
+    let left=idx.filter(k=>!played.has(items[k].b.id+'|'+items[k].i));
+    if(!left.length){played=new Set([cur+'|'+curT]);left=idx.filter(k=>n===1||k!==p)}
+    nx=left[Math.floor(Math.random()*left.length)];
+  }
+  go(items[nx].b,items[nx].i);
 };
 function toggleEdit(){const on=document.body.classList.toggle('edit');$('mode').textContent=on?'설정 끝 (길게)':'부모 설정 (길게)'}
 hold($('mode'),toggleEdit);
@@ -283,6 +315,132 @@ function showStats(mode){
 }
 $('statsBtn').onclick=()=>showStats('day');
 
+let lists=[],tab='shelf',pl={screen:'index',id:null},ctx=null;
+function saveList(l){
+  if(!db){say('저장이 안 되는 상태예요. 화면을 닫으면 사라져요.');return}
+  try{const t=db.transaction('lists','readwrite');t.objectStore('lists').put(l);t.oncomplete=()=>say('✅ 저장 완료');t.onerror=t.onabort=()=>say('❌ 플레이리스트 저장 실패')}catch(e){say('❌ 플레이리스트 저장 실패')}
+}
+function removeList(id){
+  if(!db)return;
+  try{const t=db.transaction('lists','readwrite');t.objectStore('lists').delete(id);t.onerror=t.onabort=()=>say('❌ 삭제 실패')}catch(e){say('❌ 삭제 실패')}
+}
+function plRows(id){
+  if(id==='all'){const out=[];books.forEach(b=>tracks(b).forEach((t,i)=>out.push({b,i,name:t.name,title:b.title})));return out}
+  const l=lists.find(x=>x.id===id);if(!l)return[];
+  return l.items.map(it=>{
+    const b=books.find(x=>x.id===it.b),i=b?tracks(b).findIndex(t=>t.name===it.t):-1;
+    return{b:i>=0?b:null,i,name:it.t,title:b?b.title:'삭제된 책'};
+  });
+}
+const plItems=id=>plRows(id).filter(r=>r.b);
+const plBack=()=>{pl={screen:'index',id:null};renderPl()};
+
+function plIndex(box){
+  box.append(el('h2','','플레이리스트'));
+  const live=id=>ctx&&ctx.id===id&&!audio.paused;
+  const all=el('button','big'+(live('all')?' on':''),'🎼 전체 음원 ('+plItems('all').length+'곡)');
+  all.onclick=()=>{pl={screen:'list',id:'all'};renderPl()};
+  box.append(all);
+  lists.forEach(l=>{
+    const b=el('button','big'+(live(l.id)?' on':''),'🎵 '+l.name+' ('+plItems(l.id).length+'곡)');
+    b.onclick=()=>{pl={screen:'list',id:l.id};renderPl()};
+    box.append(b);
+  });
+  const add=el('button','pe','＋ 새 플레이리스트');
+  add.onclick=()=>{pl={screen:'name',id:null};renderPl()};
+  box.append(add);
+}
+function plName(box){
+  const l=pl.id?lists.find(x=>x.id===pl.id):null;
+  box.append(el('h2','',l?'이름 바꾸기':'새 플레이리스트'));
+  const inp=el('input');inp.value=l?l.name:'';inp.placeholder='예: 자기 전에 듣기';
+  inp.style.cssText='display:block;width:100%;font:inherit;font-size:20px;padding:12px;margin-bottom:10px;border-radius:12px;border:2px solid var(--wood);background:var(--card);color:var(--ink)';
+  const ok=el('button','','저장'),no=el('button','','취소');no.style.marginLeft='8px';
+  ok.onclick=()=>{
+    const name=inp.value.trim();if(!name){inp.focus();return}
+    if(l){l.name=name;saveList(l);pl={screen:'list',id:l.id}}
+    else{const n={id:String(Date.now()),name,items:[]};lists.push(n);saveList(n);pl={screen:'list',id:n.id}}
+    renderPl();
+  };
+  no.onclick=()=>{pl=l?{screen:'list',id:l.id}:{screen:'index',id:null};renderPl()};
+  box.append(inp,ok,no);
+}
+function plPick(box){
+  const l=lists.find(x=>x.id===pl.id);if(!l){plBack();return}
+  box.append(el('h2','','곡 추가 · '+l.name));
+  const have=new Set(l.items.map(it=>it.b+'|'+it.t)),checks=[];
+  if(!books.length)box.append(el('p','','책장에 곡이 없어요.'));
+  books.forEach(b=>{
+    box.append(el('div','pick-book',b.title));
+    tracks(b).forEach(t=>{
+      const lab=el('label','pickrow'),c=el('input');c.type='checkbox';
+      const dup=have.has(b.id+'|'+t.name);c.checked=dup;c.disabled=dup;
+      lab.append(c,el('span','',t.name+(dup?' (이미 있음)':'')));
+      box.append(lab);if(!dup)checks.push([c,b,t]);
+    });
+  });
+  const ok=el('button','','선택한 곡 추가'),no=el('button','','취소');no.style.marginLeft='8px';
+  ok.onclick=()=>{
+    const add=checks.filter(x=>x[0].checked);
+    add.forEach(([c,b,t])=>l.items.push({b:b.id,t:t.name}));
+    if(add.length)saveList(l);
+    pl={screen:'list',id:l.id};renderPl();
+  };
+  no.onclick=()=>{pl={screen:'list',id:l.id};renderPl()};
+  box.append(ok,no);
+}
+function plOpen(box){
+  const id=pl.id,isAll=id==='all',l=isAll?null:lists.find(x=>x.id===id);
+  if(!isAll&&!l){plBack();return}
+  const back=el('button','','⬅ 플레이리스트 목록');back.onclick=plBack;
+  box.append(back,el('h2','',isAll?'🎼 전체 음원':l.name));
+  const rows=plRows(id),playable=rows.filter(r=>r.b);
+  if(playable.length){
+    const start1=el('button','big','▶ 처음부터 재생');
+    start1.onclick=()=>{const r=mode===2?playable[Math.floor(Math.random()*playable.length)]:playable[0];play(r.b,r.i,{id})};
+    box.append(start1);
+  }
+  if(isAll)box.append(el('p','','책장의 모든 곡이 책 순서대로 이어져요.'));
+  else{
+    const tools=el('div','pe prow');
+    const a=el('button','','＋ 곡 추가');a.onclick=()=>{pl={screen:'pick',id};renderPl()};
+    const r=el('button','','이름 바꾸기');r.onclick=()=>{pl={screen:'name',id};renderPl()};
+    const d=el('button','','플레이리스트 삭제');let sure=false;
+    d.onclick=()=>{
+      if(!sure){sure=true;d.textContent='한 번 더 눌러 삭제';d.style.background='var(--on)';return}
+      lists=lists.filter(x=>x!==l);removeList(l.id);if(ctx&&ctx.id===l.id)ctx=null;plBack();
+    };
+    tools.append(a,r,d);box.append(tools);
+  }
+  if(!rows.length)box.append(el('p','',isAll?'아직 책장에 곡이 없어요.':'곡이 없어요. 부모 설정에서 ＋ 곡 추가를 눌러주세요.'));
+  rows.forEach((r,k)=>{
+    const row=el('div','item'),on=r.b&&cur===r.b.id&&curT===r.i;
+    const btn=el('button','big'+(on?' on':''),(on&&!audio.paused?'🔊 ':'▶ ')+r.name+' · '+r.title);
+    if(r.b)btn.onclick=()=>play(r.b,r.i,{id});else btn.disabled=true;
+    row.append(btn);
+    if(!isAll){
+      const mv=d=>{const j=k+d;[l.items[k],l.items[j]]=[l.items[j],l.items[k]];saveList(l);renderPl()};
+      const up=el('button','pe','▲'),dn=el('button','pe','▼'),x=el('button','pe','✕');
+      up.disabled=k===0;dn.disabled=k===rows.length-1;
+      up.onclick=()=>mv(-1);dn.onclick=()=>mv(1);
+      x.onclick=()=>{l.items.splice(k,1);saveList(l);renderPl()};
+      row.append(up,dn,x);
+    }
+    box.append(row);
+  });
+}
+function renderPl(){
+  const box=$('plView');box.textContent='';
+  ({index:plIndex,list:plOpen,name:plName,pick:plPick})[pl.screen](box);
+}
+function setTab(t){
+  tab=t;document.body.classList.toggle('tab-lists',t==='lists');
+  $('tabShelf').classList.toggle('sel',t==='shelf');$('tabLists').classList.toggle('sel',t==='lists');
+  if(t==='lists'){opened=null;showList();pl={screen:'index',id:null};renderPl()}else render();
+  window.scrollTo(0,0);
+}
+$('tabShelf').onclick=()=>setTab('shelf');$('tabLists').onclick=()=>setTab('lists');
+
 $('add').onchange=e=>{
   const files=[...e.target.files];
   const isImg=f=>f.type.startsWith('image/');
@@ -300,6 +458,8 @@ $('add').onchange=e=>{
     db=await open();
     const loaded=await new Promise(ok=>{try{const r=db.transaction('stats').objectStore('stats').getAll();r.onsuccess=()=>ok(r.result);r.onerror=()=>ok([])}catch(e){ok([])}});
     loaded.forEach(x=>{stats[x.day]=x.sec+(stats[x.day]||0);if(x.name)names[x.day]=x.name});
+    const ls=await new Promise(ok=>{try{const r=db.transaction('lists').objectStore('lists').getAll();r.onsuccess=()=>ok(r.result);r.onerror=()=>ok([])}catch(e){ok([])}});
+    lists=ls.sort((a,b)=>parseFloat(a.id)-parseFloat(b.id));
     books=await new Promise((ok,no)=>{const r=db.transaction('books').objectStore('books').getAll();r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
     books.forEach(b=>{b.img=unpack(b.img);b.tracks=tracks(b).map(t=>({name:t.name,audio:unpack(t.audio)}));delete b.audio});
     books.sort((a,b)=>(a.order??parseFloat(a.id))-(b.order??parseFloat(b.id)));
